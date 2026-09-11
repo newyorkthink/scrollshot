@@ -28,6 +28,12 @@ install -m 0644 "${SCRIPT_DIR}/src/seam_cleanup.py" "${INSTALL_LIB_DIR}/seam_cle
 # 安装捕获运行控制模块，提供浏览器加载重试与滚动过程中 Esc 提前结束保存
 install -m 0644 "${SCRIPT_DIR}/src/capture_runtime.py" "${INSTALL_LIB_DIR}/capture_runtime.py"
 
+# 安装终端滚动基础模块，供启动入口加载 tmux 分流
+install -m 0644 "${SCRIPT_DIR}/src/terminal_scroll.py" "${INSTALL_LIB_DIR}/terminal_scroll.py"
+
+# 安装 Alacritty / Kitty 的 Lazygit 向上滚动扩展模块
+install -m 0644 "${SCRIPT_DIR}/src/terminal_scroll_lazygit.py" "${INSTALL_LIB_DIR}/terminal_scroll_lazygit.py"
+
 # 安装启动入口，运行时自动加载 ~/.local/lib/scrollshot 中的模块
 install -m 0755 "${SCRIPT_DIR}/src/scrollshot_app.py" "${TARGET}"
 
