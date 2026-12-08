@@ -19,12 +19,12 @@ X11_POLL_MS = baseline.X11_POLL_MS
 
 
 def configure_overlay_window(window_id: int) -> None:
-    """Preserve non-focusable behavior and expose a stable WM class."""
+    """Preserve non-focusable behavior and expose a stable WM class in one X11 round-trip."""
 
-    baseline.set_window_non_focusable(window_id)
     x_display = display.Display()
     try:
         window = x_display.create_resource_object("window", int(window_id))
+        window.set_wm_hints(input=0)
         window.set_wm_name("ScrollShot")
         window.set_wm_class("scrollshot", "ScrollShot")
         x_display.sync()
@@ -43,8 +43,21 @@ def create_select_region(core: ModuleType) -> Callable[[], object]:
         except ImportError as exc:
             raise core.CaptureError("tkinter is required") from exc
 
-        desktop_frame = core.capture_desktop_frame()
+        capture_with_pointer = getattr(core, "capture_desktop_with_pointer", None)
+        if callable(capture_with_pointer):
+            desktop_frame, initial_pointer = capture_with_pointer()
+            setattr(core, "_last_selection_initial_pointer", initial_pointer)
+        else:
+            desktop_frame = core.capture_desktop_frame()
+            initial_pointer = None
         screen_height, screen_width = desktop_frame.shape[:2]
+        if initial_pointer is None:
+            initial_pointer = (screen_width // 2, screen_height // 2)
+        else:
+            initial_pointer = (
+                max(0, min(screen_width - 1, int(initial_pointer[0]))),
+                max(0, min(screen_height - 1, int(initial_pointer[1]))),
+            )
         events: queue.SimpleQueue[baseline.SelectionEvent] = queue.SimpleQueue()
         state: dict[str, object] = {
             "region": None,
@@ -53,7 +66,7 @@ def create_select_region(core: ModuleType) -> Callable[[], object]:
             "rectangle": None,
             "frame": desktop_frame,
             "background": None,
-            "pointer": (screen_width // 2, screen_height // 2),
+            "pointer": initial_pointer,
             "refreshing": False,
             "refresh_job": None,
             "refresh_serial": 0,

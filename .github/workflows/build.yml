@@ -72,6 +72,7 @@ jobs:
             --name scrollshot \
             --hidden-import tkinter \
             --hidden-import Xlib.ext.xtest \
+            --hidden-import cv2 \
             src/scrollshot_app.py
           test -x dist/scrollshot/scrollshot
 

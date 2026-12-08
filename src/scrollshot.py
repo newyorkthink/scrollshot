@@ -14,7 +14,6 @@ from pathlib import Path
 from typing import Sequence
 
 try:
-    import cv2
     import numpy as np
 except ImportError as exc:
     print(
@@ -22,6 +21,25 @@ except ImportError as exc:
         file=sys.stderr,
     )
     raise SystemExit(3) from exc
+
+_CV2_MODULE = None
+
+
+def _cv2():
+    """Lazily load OpenCV so interactive selection opens without waiting on _cv2()."""
+
+    global _CV2_MODULE
+    if _CV2_MODULE is None:
+        try:
+            import cv2 as cv2_module
+        except ImportError as exc:
+            print(
+                "Missing dependencies: numpy, opencv-python, python-xlib and tkinter.",
+                file=sys.stderr,
+            )
+            raise SystemExit(3) from exc
+        _CV2_MODULE = cv2_module
+    return _CV2_MODULE
 
 VERSION = "0.2.0"
 MIN_REGION_SIZE = 32
@@ -115,36 +133,40 @@ def decode_x11_image(data: bytes | str, width: int, height: int) -> np.ndarray:
     return np.ascontiguousarray(frame)
 
 
+_PREVIEW_LUT = np.clip(
+    np.arange(256, dtype=np.float32) * SELECTION_PREVIEW_BRIGHTNESS,
+    0,
+    255,
+).astype(np.uint8)
+
+
 def build_selection_preview(frame: np.ndarray) -> np.ndarray:
     if frame.ndim != 3 or frame.shape[2] != 3:
         raise CaptureError("selection preview requires a three-channel image")
-    preview = np.clip(
-        frame.astype(np.float32) * SELECTION_PREVIEW_BRIGHTNESS,
-        0,
-        255,
-    ).astype(np.uint8)
-    return np.ascontiguousarray(preview)
+    return np.ascontiguousarray(_PREVIEW_LUT[frame])
 
 
 def frame_to_ppm(frame: np.ndarray) -> bytes:
     if frame.ndim != 3 or frame.shape[2] != 3:
         raise CaptureError("PPM preview requires a three-channel image")
     height, width = frame.shape[:2]
-    rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
     header = f"P6\n{width} {height}\n255\n".encode("ascii")
-    return header + rgb.tobytes()
+    return header + np.ascontiguousarray(frame[:, :, ::-1]).tobytes()
 
 
-def capture_desktop_frame() -> np.ndarray:
+def capture_desktop_with_pointer() -> tuple[np.ndarray, tuple[int, int]]:
     if not os.environ.get("DISPLAY"):
         raise CaptureError("DISPLAY is not set; X11 is required")
     X, display_module, _ = import_x11()
     x_display = display_module.Display()
     try:
         screen = x_display.screen()
+        root = screen.root
+        pointer = root.query_pointer()
+        pointer_pos = (int(pointer.root_x), int(pointer.root_y))
         width = int(screen.width_in_pixels)
         height = int(screen.height_in_pixels)
-        image = screen.root.get_image(
+        image = root.get_image(
             0,
             0,
             width,
@@ -154,9 +176,14 @@ def capture_desktop_frame() -> np.ndarray:
         )
         if image is None:
             raise CaptureError("X11 did not return the desktop image")
-        return decode_x11_image(image.data, width, height)
+        return decode_x11_image(image.data, width, height), pointer_pos
     finally:
         x_display.close()
+
+
+def capture_desktop_frame() -> np.ndarray:
+    frame, _ = capture_desktop_with_pointer()
+    return frame
 
 
 def select_region() -> Region:
@@ -315,7 +342,7 @@ class X11Controller:
 
 
 def to_gray(frame: np.ndarray) -> np.ndarray:
-    return frame if frame.ndim == 2 else cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+    return frame if frame.ndim == 2 else _cv2().cvtColor(frame, _cv2().COLOR_BGR2GRAY)
 
 
 def frames_are_stable(
@@ -331,7 +358,7 @@ def frames_are_stable(
     mx, my = max(1, int(width * 0.05)), max(1, int(height * 0.03))
     previous_gray = to_gray(previous)[my : height - my, mx : width - mx]
     current_gray = to_gray(current)[my : height - my, mx : width - mx]
-    difference = cv2.absdiff(previous_gray, current_gray)
+    difference = _cv2().absdiff(previous_gray, current_gray)
     changed_ratio = float(np.mean(difference > pixel_threshold))
     return changed_ratio <= changed_ratio_threshold and float(np.median(difference)) <= 1.0
 
@@ -379,7 +406,7 @@ def detect_motion_band(
     previous_gray = to_gray(previous)[:, margin_x : width - margin_x]
     current_gray = to_gray(current)[:, margin_x : width - margin_x]
     row_error = np.mean(
-        cv2.absdiff(previous_gray, current_gray).astype(np.float32),
+        _cv2().absdiff(previous_gray, current_gray).astype(np.float32),
         axis=1,
     )
     smooth = _smooth_1d(row_error, max(7, height // 70))
@@ -394,14 +421,14 @@ def detect_motion_band(
     close_size = max(9, int(height * 0.055))
     if close_size % 2 == 0:
         close_size += 1
-    mask = cv2.morphologyEx(
+    mask = _cv2().morphologyEx(
         mask,
-        cv2.MORPH_CLOSE,
+        _cv2().MORPH_CLOSE,
         np.ones((close_size, 1), dtype=np.uint8),
     )
-    mask = cv2.morphologyEx(
+    mask = _cv2().morphologyEx(
         mask,
-        cv2.MORPH_OPEN,
+        _cv2().MORPH_OPEN,
         np.ones((5, 1), dtype=np.uint8),
     ).ravel().astype(bool)
 
@@ -441,11 +468,11 @@ def _candidate_alignment(
 
     step_y = max(1, compare_height // 300)
     step_x = max(1, previous_gray.shape[1] // 260)
-    aligned_difference = cv2.absdiff(
+    aligned_difference = _cv2().absdiff(
         previous_aligned[::step_y, ::step_x],
         current_aligned[::step_y, ::step_x],
     )
-    static_difference = cv2.absdiff(
+    static_difference = _cv2().absdiff(
         previous_static[::step_y, ::step_x],
         current_aligned[::step_y, ::step_x],
     )
@@ -478,12 +505,12 @@ def estimate_vertical_shift(
         return None
 
     margin_x = max(8, int(width * 0.08))
-    previous_gray = cv2.GaussianBlur(
+    previous_gray = _cv2().GaussianBlur(
         to_gray(previous)[:, margin_x : width - margin_x],
         (3, 3),
         0,
     )
-    current_gray = cv2.GaussianBlur(
+    current_gray = _cv2().GaussianBlur(
         to_gray(current)[:, margin_x : width - margin_x],
         (3, 3),
         0,
@@ -510,7 +537,7 @@ def estimate_vertical_shift(
         if search.shape[0] < template_height:
             continue
 
-        scores = cv2.matchTemplate(search, template, cv2.TM_CCOEFF_NORMED).ravel()
+        scores = _cv2().matchTemplate(search, template, _cv2().TM_CCOEFF_NORMED).ravel()
         kept = 0
         for index in np.argsort(scores)[::-1]:
             score = float(scores[index])
@@ -609,7 +636,7 @@ def stitch_frames(
 def save_png(path: Path, image: np.ndarray) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(f".{path.name}.tmp.png")
-    if not cv2.imwrite(str(temporary), image, [cv2.IMWRITE_PNG_COMPRESSION, 3]):
+    if not _cv2().imwrite(str(temporary), image, [_cv2().IMWRITE_PNG_COMPRESSION, 3]):
         raise CaptureError(f"unable to write temporary file: {temporary}")
     temporary.replace(path)
 
@@ -674,7 +701,7 @@ def run_capture(args: argparse.Namespace) -> tuple[Path, int, int]:
         first = controller.capture(region)
         frames.append(first)
         if debug_dir:
-            cv2.imwrite(str(debug_dir / "frame-000.png"), first)
+            _cv2().imwrite(str(debug_dir / "frame-000.png"), first)
 
         for frame_index in range(1, args.max_frames):
             if stop_requested:
@@ -684,7 +711,7 @@ def run_capture(args: argparse.Namespace) -> tuple[Path, int, int]:
             time.sleep(args.delay)
             current = controller.capture(region)
             if debug_dir:
-                cv2.imwrite(str(debug_dir / f"frame-{frame_index:03d}.png"), current)
+                _cv2().imwrite(str(debug_dir / f"frame-{frame_index:03d}.png"), current)
 
             previous = frames[-1]
             if frames_are_stable(previous, current):
@@ -731,7 +758,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     except KeyboardInterrupt:
         print("Interrupted.", file=sys.stderr)
         return 130
-    print(f"Saved: {output}")
+    if output is None:
+        print("Copied to clipboard.")
+    else:
+        print(f"Saved: {output}")
     print(f"Frames: {frame_count}; height: {height}px")
     return 0
 
