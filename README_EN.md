@@ -105,15 +105,23 @@ With the system entry point:
 
 Kando only needs to start ScrollShot. Do not append an extra `notify-send` command.
 
-Recommended separate actions:
+Enable **Detached** (keep **Isolated** off) for Kando actions. Recommended actions:
 
 ```text
-# Normal scrolling capture
+# Normal scrolling capture (save to ~/Pictures/ only)
 /usr/local/bin/scrollshot
 
-# Terminal upward capture
+# Normal scrolling capture (copy to clipboard only)
+/usr/local/bin/scrollshot --copy-only
+
+# Terminal upward capture (save to ~/Pictures/ only)
 /usr/local/bin/scrollshot --scroll-up
+
+# Terminal upward capture (copy to clipboard only)
+/usr/local/bin/scrollshot --scroll-up --copy-only
 ```
+
+Append `--copy` instead if you want to save the PNG and copy it to the X11 clipboard at the same time.
 
 The notification is sent internally after a successful save.
 
@@ -144,6 +152,15 @@ The notification is sent internally after a successful save.
 # Terminal upward capture
 ./scrollshot.AppImage --scroll-up
 
+# Save to ~/Pictures/ only without copying (default)
+./scrollshot.AppImage --no-copy
+
+# Save to ~/Pictures/ and copy to the X11 clipboard
+./scrollshot.AppImage --copy
+
+# Copy to the X11 clipboard without saving (falls back to saving if clipboard tools fail)
+./scrollshot.AppImage --copy-only
+
 # Save raw frames for troubleshooting
 ./scrollshot.AppImage --debug-dir ./scrollshot-debug
 
@@ -162,6 +179,8 @@ The notification is sent internally after a successful save.
 - GUI wheel input normally uses the safe target near X=85%, Y=60% of the selected region.
 - Video, continuous animation, large flashing regions, or unusual overlays may still reduce overlap reliability.
 - Desktop notification requires a host `notify-send` client and a working Freedesktop notification service; notification failure never affects the PNG.
+- Clipboard export (`--copy` / `--copy-only`) uses standard host `xclip` first (automatically picked up by CopyQ, Klipper, Diodon, etc.) and falls back to `copyq` when `xclip` is missing. In `--copy-only` mode, if clipboard export fails, ScrollShot automatically falls back to saving the PNG under `~/Pictures/`.
+- Selection startup lazily defers OpenCV (`cv2`) and matching/stitching imports until after region selection, and uses a 256-byte LUT for fast full-screen preview dimming.
 
 ## Stable architecture
 

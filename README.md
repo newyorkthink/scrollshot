@@ -125,17 +125,23 @@ chmod +x scrollshot.AppImage
 
 Kando 只需要启动 ScrollShot 本身，不需要在命令后面额外拼接 `notify-send`。
 
-如果可执行入口已经位于 `/usr/local/bin/scrollshot`，建议保留两个独立动作：
+如果可执行入口已经位于 `/usr/local/bin/scrollshot`，建议在 Kando 中为动作开启 **分离运行（Detached）**（保持 **隔离运行（Isolated）** 关闭），按需配置以下动作：
 
 ```text
-# 普通滚动截图
+# 普通滚动截图（仅保存到 ~/Pictures/）
 /usr/local/bin/scrollshot
 
-# 终端向上滚动截图
+# 普通滚动截图（仅复制到剪贴板，不留文件）
+/usr/local/bin/scrollshot --copy-only
+
+# 终端向上滚动截图（仅保存到 ~/Pictures/）
 /usr/local/bin/scrollshot --scroll-up
+
+# 终端向上滚动截图（仅复制到剪贴板，不留文件）
+/usr/local/bin/scrollshot --scroll-up --copy-only
 ```
 
-如果使用 AppImage 绝对路径，则直接替换为实际 AppImage 路径即可。
+如果需要保存文件的同时顺手写入剪贴板，可在命令后附加 `--copy`。如果使用 AppImage 绝对路径，则直接替换为实际 AppImage 路径即可。
 
 截图完成后的通知由 ScrollShot 自己发送。通知实现使用系统 `notify-send` 和 `org.freedesktop.Notifications`，兼容 Dunst、GNOME、KDE Plasma、Xfce 等实现该标准的通知服务。
 
@@ -169,6 +175,8 @@ Kando 只需要启动 ScrollShot 本身，不需要在命令后面额外拼接 `
 - 支持 Alacritty / Kitty + tmux 终端向上截图。
 - 针对 Kitty 的 XInput2/传统 X11 滚轮差异，使用 tmux/Lazygit 应用层滚动分流，不引入额外输入守护程序。
 - 交互框选截图结束后恢复框选开始前的鼠标位置。
+- 框选前延迟加载 OpenCV (`cv2`) 与匹配/拼接模块，并使用 256 字节 LUT 加速全屏暗化预览，降低冷启动弹窗延迟。
+- 支持通用 X11 剪贴板导出（`--no-copy` / `--copy` / `--copy-only`），优先使用标准 `xclip`（CopyQ、Klipper、Diodon 等剪贴板管理器均可自动收录），无 `xclip` 时回退 `copyq`。
 
 ## 常用参数
 
@@ -200,6 +208,21 @@ Kando 只需要启动 ScrollShot 本身，不需要在命令后面额外拼接 `
 ```
 
 ```bash
+# 仅保存到 ~/Pictures/，不复制到剪贴板（默认行为）
+./scrollshot.AppImage --no-copy
+```
+
+```bash
+# 保存到 ~/Pictures/ 并复制到 X11 剪贴板
+./scrollshot.AppImage --copy
+```
+
+```bash
+# 仅复制到 X11 剪贴板，不在 ~/Pictures/ 留文件（剪贴板不可用时自动兜底保存）
+./scrollshot.AppImage --copy-only
+```
+
+```bash
 # 保存每一张原始帧，用于排查特殊窗口
 ./scrollshot.AppImage --debug-dir ./scrollshot-debug
 ```
@@ -221,6 +244,7 @@ Kando 只需要启动 ScrollShot 本身，不需要在命令后面额外拼接 `
 - 建议只框选实际滚动内容，不要包含无关窗口。
 - 视频、持续动画、大面积闪烁或非常规覆盖层仍可能影响重叠检测；顶部固定/悬浮视频通常不会被后续片段大量重复追加，但动态画面仍可能降低匹配可靠性。
 - 桌面通知依赖宿主机存在 `notify-send` 和可用的 Freedesktop 通知服务；通知失败不影响 PNG。
+- 剪贴板导出（`--copy` / `--copy-only`）优先依赖宿主机 `xclip`，无 `xclip` 时回退 `copyq`；`--copy-only` 模式下若两者均不可用，会自动兜底保存到 `~/Pictures/` 并在通知中提示，避免长图丢失。
 - 调用宿主机 `notify-send` 前会清理启动器/AppImage 继承的 `LD_LIBRARY_PATH`、`LD_LIBRARY_PATH_ORIG` 和 `LD_PRELOAD`；通知 D-Bus 地址会从有效的 `$XDG_RUNTIME_DIR/bus` 重新构造，无效时回退到 `/run/user/$UID/bus`。
 
 ## 稳定架构
