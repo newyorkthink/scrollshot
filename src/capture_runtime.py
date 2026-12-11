@@ -25,7 +25,6 @@ MATCH_SCROLL_RECOVERY_MIN_HEIGHT = 160
 SMALL_REGION_SINGLE_TICK_HEIGHT = 280
 SMALL_REGION_DOUBLE_TICK_HEIGHT = 420
 SMALL_BAND_SINGLE_TICK_HEIGHT = 240
-SMALL_BAND_SUSPECT_ALIGNMENT_ERROR = 6.5
 SCROLL_TARGET_X_RATIO = 0.85
 SCROLL_TARGET_Y_RATIO = 0.60
 
@@ -308,15 +307,8 @@ def create_capture_runner(
                 # 避免继续向下盲滚丢失后续内容。
                 small_band_overshoot = False
                 scroll_up = getattr(controller, "scroll_up", None)
-                suspect_small_match = (
-                    match is not None
-                    and int(getattr(match, "anchors", 1)) <= 1
-                    and float(getattr(match, "alignment_error", 0.0))
-                    > SMALL_BAND_SUSPECT_ALIGNMENT_ERROR
-                )
                 if (
-                    (match is None or suspect_small_match)
-                    and step_ticks > 1
+                    step_ticks > 1
                     and not getattr(args, "scroll_up", False)
                     and callable(scroll_up)
                     and not should_stop()
