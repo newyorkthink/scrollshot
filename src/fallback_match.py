@@ -185,8 +185,13 @@ def _score_shift(
 ) -> float | None:
     height = previous_features.shape[0]
     top, bottom = band
-    compare_end = min(bottom, height - shift)
-    if compare_end - top < max(48, int((bottom - top) * 0.20)):
+    band_bottom = min(bottom, height)
+    band_height = band_bottom - top
+    minimum_compare = max(16, int(band_height * 0.20))
+    compare_end = band_bottom - shift
+    if compare_end - top < minimum_compare and height >= 240:
+        compare_end = min(band_bottom, height - shift)
+    if compare_end - top < minimum_compare:
         return None
 
     previous_aligned = previous_features[top + shift : compare_end + shift]

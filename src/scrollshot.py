@@ -319,6 +319,12 @@ class X11Controller:
             self.xtest.fake_input(self.display, self.X.ButtonRelease, 5)
         self.display.sync()
 
+    def scroll_up(self, ticks: int) -> None:
+        for _ in range(ticks):
+            self.xtest.fake_input(self.display, self.X.ButtonPress, 4)
+            self.xtest.fake_input(self.display, self.X.ButtonRelease, 4)
+        self.display.sync()
+
     def capture(self, region: Region) -> np.ndarray:
         geometry = self.root.get_geometry()
         if (
@@ -413,10 +419,18 @@ def detect_motion_band(
     low = float(np.percentile(smooth, 10))
     high = float(np.percentile(smooth, 90))
     if high < 2.5:
+        high = float(np.percentile(smooth, 97))
+    if high < 2.5:
         return None
 
     threshold = min(8.0, max(2.5, low + 0.20 * max(0.0, high - low)))
-    mask = (smooth > threshold).astype(np.uint8).reshape(height, 1)
+    raw_mask = smooth > threshold
+    active_rows = np.flatnonzero(raw_mask)
+    if active_rows.size == 0:
+        return None
+    raw_top = int(active_rows[0])
+    raw_bottom = int(active_rows[-1]) + 1
+    mask = raw_mask.astype(np.uint8).reshape(height, 1)
 
     close_size = max(9, int(height * 0.055))
     if close_size % 2 == 0:
@@ -431,6 +445,8 @@ def detect_motion_band(
         _cv2().MORPH_OPEN,
         np.ones((5, 1), dtype=np.uint8),
     ).ravel().astype(bool)
+    mask[:raw_top] = False
+    mask[raw_bottom:] = False
 
     segment = _largest_true_segment(mask)
     if segment is None:
@@ -442,8 +458,12 @@ def detect_motion_band(
         top -= 1
     while bottom < height and smooth[bottom] > relaxed_threshold:
         bottom += 1
+    while top < bottom and row_error[top] <= 1.0:
+        top += 1
+    while bottom > top and row_error[bottom - 1] <= 1.0:
+        bottom -= 1
 
-    minimum_height = max(64, int(height * minimum_ratio))
+    minimum_height = max(64, min(96, int(height * minimum_ratio)))
     if bottom - top < minimum_height:
         return None
     return top, bottom
@@ -457,9 +477,15 @@ def _candidate_alignment(
 ) -> tuple[float, float, int] | None:
     height = previous_gray.shape[0]
     top, bottom = band
-    compare_end = min(bottom, height - shift)
+    band_bottom = min(bottom, height)
+    band_height = band_bottom - top
+    minimum_compare = max(16, int(band_height * 0.20))
+    compare_end = band_bottom - shift
     compare_height = compare_end - top
-    if compare_height < max(48, int((bottom - top) * 0.20)):
+    if compare_height < minimum_compare and height >= 240:
+        compare_end = min(band_bottom, height - shift)
+        compare_height = compare_end - top
+    if compare_height < minimum_compare:
         return None
 
     previous_aligned = previous_gray[top + shift : compare_end + shift]
@@ -516,11 +542,17 @@ def estimate_vertical_shift(
         0,
     )
 
-    template_height = min(140, max(40, content_height // 7))
+    min_template_height = 40 if content_height >= 240 else max(16, content_height // 5)
+    template_height = min(140, max(min_template_height, content_height // 7))
     peak_threshold = max(0.50, score_threshold - 0.16)
     candidates: list[tuple[int, float]] = []
+    ratios = (
+        (0.10, 0.26, 0.42, 0.58, 0.74)
+        if content_height >= 240
+        else (0.0, 0.16, 0.34, 0.54, 0.72)
+    )
 
-    for ratio in (0.10, 0.26, 0.42, 0.58, 0.74):
+    for ratio in ratios:
         template_y = content_top + int(max(0, content_height - template_height) * ratio)
         if template_y + template_height > content_bottom:
             continue
@@ -528,9 +560,10 @@ def estimate_vertical_shift(
         if float(np.std(template)) < 6.0:
             continue
 
+        search_limit = height if height >= 240 else content_bottom
         search_start = template_y + min_shift
         search_end = min(
-            height,
+            search_limit,
             template_y + maximum_shift + template_height,
         )
         search = previous_gray[search_start:search_end]
@@ -539,6 +572,7 @@ def estimate_vertical_shift(
 
         scores = _cv2().matchTemplate(search, template, _cv2().TM_CCOEFF_NORMED).ravel()
         kept = 0
+        template_candidates: list[tuple[int, float]] = []
         for index in np.argsort(scores)[::-1]:
             score = float(scores[index])
             if score < peak_threshold:
@@ -546,12 +580,13 @@ def estimate_vertical_shift(
             shift = search_start + int(index) - template_y
             if not min_shift <= shift <= maximum_shift:
                 continue
-            if any(abs(shift - existing) <= 3 for existing, _ in candidates):
+            if any(abs(shift - existing) <= 3 for existing, _ in template_candidates):
                 continue
-            candidates.append((shift, score))
+            template_candidates.append((shift, score))
             kept += 1
             if kept >= 6:
                 break
+        candidates.extend(template_candidates)
 
     if not candidates:
         return None
@@ -620,7 +655,8 @@ def stitch_frames(
     top = max(match.content_top for match in matches)
     bottom = min(match.content_bottom for match in matches)
     maximum_shift = max(match.shift for match in matches)
-    if bottom - top <= maximum_shift + 24:
+    band_margin = 24 if (bottom - top) >= 240 else 8
+    if bottom - top <= maximum_shift + band_margin:
         raise ValueError("detected scrolling content band is too small")
 
     pieces = [frames[0][:top], frames[0][top:bottom]]

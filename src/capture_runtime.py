@@ -22,6 +22,10 @@ MATCH_RETRY_DELAY = 0.30
 MATCH_RETRY_ROUNDS = 2
 MATCH_SCROLL_RECOVERY_ROUNDS = 2
 MATCH_SCROLL_RECOVERY_MIN_HEIGHT = 160
+SMALL_REGION_SINGLE_TICK_HEIGHT = 280
+SMALL_REGION_DOUBLE_TICK_HEIGHT = 420
+SMALL_BAND_SINGLE_TICK_HEIGHT = 240
+SMALL_BAND_SUSPECT_ALIGNMENT_ERROR = 6.5
 SCROLL_TARGET_X_RATIO = 0.85
 SCROLL_TARGET_Y_RATIO = 0.60
 
@@ -150,6 +154,18 @@ def _restore_system_subprocess_environment() -> None:
         os.environ.pop("LD_LIBRARY_PATH", None)
 
 
+def _effective_scroll_ticks(requested_ticks: int, region_height: int) -> int:
+    """Cap wheel ticks on short selections so small scroll panes keep enough overlap."""
+
+    ticks = max(1, int(requested_ticks))
+    height = int(region_height)
+    if height < SMALL_REGION_SINGLE_TICK_HEIGHT:
+        return 1
+    if height < SMALL_REGION_DOUBLE_TICK_HEIGHT:
+        return min(ticks, 2)
+    return ticks
+
+
 def _move_to_scroll_target(controller, region) -> None:
     """Move the pointer to a browser-safe interior point before wheel input."""
 
@@ -183,6 +199,7 @@ def create_capture_runner(
         frames = []
         matches = []
         stable_rounds = 0
+        step_ticks = _effective_scroll_ticks(args.scroll_ticks, region.height)
         stop_requested = False
         stop_monitor: CaptureStopMonitor | None = None
         capture_desktop = _read_current_desktop_safely()
@@ -236,7 +253,7 @@ def create_capture_runner(
                     break
 
                 _move_to_scroll_target(controller, region)
-                controller.scroll_down(args.scroll_ticks)
+                controller.scroll_down(step_ticks)
                 if wait_or_stop(args.delay) or workspace_changed():
                     break
 
@@ -286,11 +303,90 @@ def create_capture_runner(
                         score_threshold=args.match_threshold,
                     )
 
+                # 较高选区里若只包含一个很矮的内嵌滚动框，首步多格滚动可能直接
+                # 跨过整个可视区导致 0 重叠。检测到小滚动带后先回滚再降为单格重试，
+                # 避免继续向下盲滚丢失后续内容。
+                small_band_overshoot = False
+                scroll_up = getattr(controller, "scroll_up", None)
+                suspect_small_match = (
+                    match is not None
+                    and int(getattr(match, "anchors", 1)) <= 1
+                    and float(getattr(match, "alignment_error", 0.0))
+                    > SMALL_BAND_SUSPECT_ALIGNMENT_ERROR
+                )
+                if (
+                    (match is None or suspect_small_match)
+                    and step_ticks > 1
+                    and not getattr(args, "scroll_up", False)
+                    and callable(scroll_up)
+                    and not should_stop()
+                    and not workspace_changed()
+                ):
+                    if match is not None:
+                        detected_band = (
+                            int(getattr(match, "content_top", 0)),
+                            int(getattr(match, "content_bottom", 0)),
+                        )
+                    else:
+                        band_detector = getattr(core, "detect_motion_band", None)
+                        detected_band = (
+                            band_detector(previous, retry_frame)
+                            if callable(band_detector)
+                            else None
+                        )
+                    if (
+                        detected_band is not None
+                        and 0
+                        < int(detected_band[1]) - int(detected_band[0])
+                        < SMALL_BAND_SINGLE_TICK_HEIGHT
+                    ):
+                        small_band_overshoot = True
+                        overshot_ticks = step_ticks
+                        step_ticks = 1
+                        prior_match = match
+                        _move_to_scroll_target(controller, region)
+                        scroll_up(overshot_ticks)
+                        if not wait_or_stop(args.delay) and not workspace_changed():
+                            rewound_match = None
+                            for rewind_step in range(overshot_ticks):
+                                _move_to_scroll_target(controller, region)
+                                controller.scroll_down(1)
+                                if wait_or_stop(args.delay) or workspace_changed():
+                                    break
+                                rewound_frame = controller.capture(region)
+                                if workspace_changed():
+                                    break
+                                if debug_dir:
+                                    cv2.imwrite(
+                                        str(
+                                            debug_dir
+                                            / f"frame-{frame_index:03d}-rewind-{rewind_step + 1}.png"
+                                        ),
+                                        rewound_frame,
+                                    )
+                                if core.frames_are_stable(previous, rewound_frame):
+                                    continue
+                                candidate_match = core.estimate_vertical_shift(
+                                    previous,
+                                    rewound_frame,
+                                    min_overlap=args.min_overlap,
+                                    score_threshold=args.match_threshold,
+                                )
+                                if candidate_match is not None:
+                                    rewound_match = candidate_match
+                                    retry_frame = rewound_frame
+                                    break
+                            if rewound_match is not None:
+                                match = rewound_match
+                            elif prior_match is not None:
+                                match = prior_match
+
                 # PDF 双页/整窗等重复布局可能让某一轮重叠匹配暂时无解。
                 # 不立即结束整次截图；仅在较高选区里小步继续滚动两次，
                 # 始终用最后一个已确认帧做锚点，匹配成功后再接入拼接链。
                 if (
                     match is None
+                    and not small_band_overshoot
                     and region.height >= MATCH_SCROLL_RECOVERY_MIN_HEIGHT
                     and not should_stop()
                     and not workspace_changed()
@@ -336,6 +432,11 @@ def create_capture_runner(
                 current = retry_frame if retry_frame is not current else current
                 frames.append(current)
                 matches.append(match)
+                band_height = int(getattr(match, "content_bottom", 0)) - int(
+                    getattr(match, "content_top", 0)
+                )
+                if 0 < band_height < SMALL_BAND_SINGLE_TICK_HEIGHT and step_ticks > 1:
+                    step_ticks = 1
 
             stitched = core.stitch_frames(frames, matches)
             core.save_png(output, stitched)

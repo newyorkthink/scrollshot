@@ -53,7 +53,8 @@ def _select_consensus_band(
     for top, bottom in candidates:
         top = max(0, min(height - 1, top))
         bottom = max(top + 1, min(height, bottom))
-        if bottom - top > maximum_shift + 24:
+        band_margin = 24 if (bottom - top) >= 240 else 8
+        if bottom - top > maximum_shift + band_margin:
             return top, bottom
 
     return 0, height
@@ -76,10 +77,12 @@ def _detect_static_side_bands(
 
     same_profiles: list[np.ndarray] = []
     aligned_profiles: list[np.ndarray] = []
+    band_bottom = min(bottom, height)
+    minimum_compare = max(16, min(48, int((band_bottom - top) * 0.20)))
     for previous, current, match in zip(frames, frames[1:], matches):
         shift = int(match.shift)
-        compare_end = min(bottom, height - shift)
-        if shift <= 0 or compare_end - top < 48:
+        compare_end = band_bottom - shift
+        if shift <= 0 or compare_end - top < minimum_compare:
             continue
 
         previous_static = previous[top:compare_end].astype(np.int16, copy=False)
@@ -170,10 +173,12 @@ def _detect_moving_right_edge(
         return 0
 
     pair_errors: list[np.ndarray] = []
+    band_bottom = min(bottom, height)
+    minimum_compare = max(16, min(48, int((band_bottom - top) * 0.20)))
     for previous, current, match in zip(frames, frames[1:], matches):
         shift = int(match.shift)
-        compare_end = min(bottom, height - shift)
-        if shift <= 0 or compare_end - top < 48:
+        compare_end = band_bottom - shift
+        if shift <= 0 or compare_end - top < minimum_compare:
             continue
 
         previous_static = previous[top:compare_end, width - maximum_width :].astype(

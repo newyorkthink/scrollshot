@@ -95,11 +95,15 @@ def _structural_shift_scores(
 
     height = previous_features.shape[0]
     top, bottom = band
-    minimum_compare = max(48, int((bottom - top) * 0.20))
+    band_bottom = min(bottom, height)
+    band_height = band_bottom - top
+    minimum_compare = max(16, int(band_height * 0.20))
     scores: dict[int, float] = {}
 
     for shift in range(int(min_shift), int(maximum_shift) + 1):
-        compare_end = min(bottom, height - shift)
+        compare_end = band_bottom - shift
+        if compare_end - top < minimum_compare and height >= 240:
+            compare_end = min(band_bottom, height - shift)
         if compare_end - top < minimum_compare:
             continue
 
